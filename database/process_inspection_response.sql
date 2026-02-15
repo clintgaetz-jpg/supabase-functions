@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION public.process_inspection_response(p_wo_number text, p_response_content text)
-RETURNS void
+RETURNS jsonb
 LANGUAGE PLPGSQL
 AS $function$
 DECLARE
@@ -23,13 +23,18 @@ DECLARE
     v_green INTEGER;
     v_images INTEGER;
     v_status TEXT;
+    v_sheets_count INTEGER := 0;
 BEGIN
     v_json := p_response_content::JSONB;
     
     -- Check for success response with content
     IF v_json->>'success' IS NULL OR (v_json->>'success')::INTEGER != 1 THEN
         RAISE WARNING 'Autoflow API returned no data for WO %: %', p_wo_number, v_json->>'message';
-        RETURN;
+        RETURN jsonb_build_object(
+            'status', 'error',
+            'wo_number', p_wo_number,
+            'message', 'API success != 1: ' || coalesce(v_json->>'message', 'no message')
+        );
     END IF;
     
     v_content := v_json->'content';
@@ -37,7 +42,11 @@ BEGIN
     -- Check if content exists
     IF v_content IS NULL OR v_content->'dvis' IS NULL THEN
         RAISE WARNING 'No inspection content for WO %', p_wo_number;
-        RETURN;
+        RETURN jsonb_build_object(
+            'status', 'no_data',
+            'wo_number', p_wo_number,
+            'message', 'API returned no inspection content'
+        );
     END IF;
     
     -- Process each DVI sheet
@@ -47,6 +56,7 @@ BEGIN
         v_yellow := 0;
         v_green := 0;
         v_images := 0;
+        v_sheets_count := v_sheets_count + 1;
         
         -- Process categories and items
         FOR v_cat IN SELECT * FROM jsonb_array_elements(COALESCE(v_dvi->'dvi_category', '[]'::JSONB))
@@ -141,6 +151,18 @@ BEGIN
         last_viewed_at = EXCLUDED.last_viewed_at,
         fetched_at = NOW(),
         updated_at = NOW();
+
+    -- Return structured result with DVI counts
+    RETURN jsonb_build_object(
+        'status', 'ok',
+        'wo_number', p_wo_number,
+        'sheets_count', v_sheets_count,
+        'total_red', v_total_red,
+        'total_yellow', v_total_yellow,
+        'total_green', v_total_green,
+        'total_images', v_total_images,
+        'has_recommendations', v_has_recommendations
+    );
         
 END;
 $function$;
